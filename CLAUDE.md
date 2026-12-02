@@ -5,7 +5,7 @@ Self-hosted collaborative doc editor (Tiptap + Yjs/Hocuspocus) with a server-sid
 ## Status
 
 - **The agent has never been tested against a real model.** Everything was verified against `scripts/mock-llm.ts`, a scripted fake. When you judge agent quality, keep "passes with the mock" separate from "works with Claude".
-- Git repo initialized 2026-12-01 with no commits yet. `node_modules` may not be installed. Run `npm install` before anything else.
+- Git repo initialized 2026-12-01 (no remote yet). `node_modules` may not be installed. Run `npm install` before anything else.
 - Node ≥ 22.9. TypeScript runs directly through `tsx` (no compile step for the server). Imports use explicit `.ts` extensions (`allowImportingTsExtensions`), so keep that style.
 
 ## Commands
