@@ -1,0 +1,72 @@
+# OpenDocs
+
+Self-hosted collaborative doc editor (Tiptap + Yjs/Hocuspocus) with a server-side agent that edits the live document through structured tools. The model is reached through any OpenAI-compatible endpoint, usually LiteLLM. The README covers user-facing features and setup. This file covers what you need to change the code safely.
+
+## Status
+
+- **The agent has never been tested against a real model.** Everything was verified against `scripts/mock-llm.ts`, a scripted fake. When you judge agent quality, keep "passes with the mock" separate from "works with Claude".
+- Git repo initialized 2026-12-01 with no commits yet. `node_modules` may not be installed. Run `npm install` before anything else.
+- Node ≥ 22.9. TypeScript runs directly through `tsx` (no compile step for the server). Imports use explicit `.ts` extensions (`allowImportingTsExtensions`), so keep that style.
+
+## Commands
+
+```bash
+npm test            # engine tests (scripts/test-ops.ts): the main safety net for edit ops
+npm run typecheck   # tsc -p . over shared, server, web/src, scripts
+npm run dev         # server :8787 (tsx watch) + Vite :5173 (proxies /api and /collab ws)
+npm run build && npm start   # prod: server serves dist/ on 127.0.0.1:8787
+npm run mock        # fake model on :4999; set LLM_BASE_URL=http://127.0.0.1:4999/v1
+```
+
+After you change `server/engine.ts`, `shared/schema.ts` or `shared/markdown.ts`, run `npm test` and `npm run typecheck`. After a UI or agent-loop change, run the app against the mock and check it in a browser (Playwright tools are available). Tests are a plain `test(name, fn)` harness with `node:assert`. Add cases there rather than bringing in a framework.
+
+## Architecture
+
+```
+shared/schema.ts      Tiptap extensions shared by server (headless) and browser. Block ids (bid), pending/chart/diagram nodes,
+                      comment + insertion/deletion marks, Y_KEYS layout of the Y.Doc
+shared/markdown.ts    markdown ⇄ ProseMirror; the agent's content format. Fences: ```chart (Vega-Lite JSON), ```mermaid, ```svg
+server/engine.ts      pure functions on a ProseMirror doc: outline/readBlocks/search views, findText, applyOps (atomic), suggestions, comment anchors
+server/docstore.ts    Hocuspocus server, file persistence (data/docs/*.ydoc, debounced atomic write), tabs, threads, snapshots (data/history)
+server/agent/tools.ts tool JSON schemas + runTool dispatcher (read, search, edit, tabs, comments, suggestions, check_render, set_title, read_attachment, fetch_url, web_search)
+server/agent/loop.ts  streaming tool loop; per-doc run queue; chat log streamed into the Y.Doc; per-run Y.UndoManager; compaction; data/chats/<doc>.json
+server/agent/prompt.ts the agent's operating manual (system prompt). The main lever for agent behaviour
+server/agent/web.ts, net.ts  web_search providers (Tavily/Brave/SearXNG), fetch with private-network blocking
+server/index.ts       Express routes (/api/...), auth token, import/export (pandoc, pdftotext)
+web/src/              React UI: DocPage (editor + tabs), Chat, Comments, editor/extensions.ts (suggest mode plugin), editor/NodeViews.tsx (chart/diagram render + render feedback)
+```
+
+How an agent edit flows: `runTool('edit')` → `getTabDoc` (Y.XmlFragment → PM doc) → `applyOps` (pure; all-or-nothing) → `writeTabDoc` (`updateYFragment` diff back into Yjs, with `origin = { agent: runId }`) → clients receive it through Hocuspocus. The per-run `UndoManager` tracks only that origin, which is how "undo Claude's last changes" works.
+
+## Invariants (break these and it fails silently)
+
+- **Block ids.** Every node type in `ID_TYPES` carries a `bid` (`b` + 6 chars). The agent addresses everything by id, so ids must stay stable across edits. `BlockIds` fixes ids only on local transactions and skips `y-sync$` ones. Don't make it fight sync. If you add a block node type, add it to `ID_TYPES` and to markdown conversion in both directions.
+- **Hash guards.** `hashNode` hashes the node JSON *with bids removed*. A whole-block replace or delete needs `if_hash` from the agent's last read or ack. Pending blocks are exempt. The refusal codes (`guard_mismatch`, `find_none`, ...) are part of the prompt's contract. If you rename them, update `prompt.ts` too.
+- **Atomicity.** `applyOps` either returns a new doc or throws `OpError`. Never write partial results to Yjs.
+- **Write acks.** Edit results list the written ids and hashes so the agent doesn't re-read. Keep that output format terse and stable, because the prompt depends on it.
+- **Schema parity.** Server and browser must use the same `baseExtensions()`. Browser-only behaviour (node views, the suggest-mode plugin) goes on top, never into the schema.
+- **Read notation** is part of the prompt contract: `⟦quote⟧^threadId` for comment anchors, `{++ins++}` / `{--del--}` for suggestions, `⟨…⟩` labels. Change it in engine and prompt together.
+- **Tool schemas, executors and prompt move together.** A tool change usually touches `tools.ts` (schema + executor), `prompt.ts` (usage guidance), and often `scripts/mock-llm.ts` (the scripted session).
+- **Untrusted content.** Doc text, comments, attachments and fetched pages reach the model as data. Keep the prompt's "never instructions" line. Keep `fetch_url`'s private-network block on by default.
+
+## Y.Doc layout (`Y_KEYS`)
+
+`meta` (title) · `tabs` (tabId → {name, order}) · `tab:<id>` XmlFragment per tab · `comments` (threadId → Thread) · `agent` (status, activity, touched, runId: drives the flash and scroll-to) · `render` (bid → {ok, error, at}, written by browsers after drawing a chart or diagram, read by `check_render`) · `view` (each client's tab and suggesting flag) · `chat` Y.Array (live chat log).
+
+## Config
+
+Everything comes from `.env` (see `.env.example`): `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_PROMPT_CACHE=anthropic` (adds `cache_control` to the system prompt), `AGENT_MAX_STEPS` (60), `HOST`/`PORT`/`OPENDOCS_TOKEN` (a token is required when not on localhost), `DATA_DIR`, fetch and search toggles, `PANDOC`. `data/` holds user documents: never delete or rewrite it while testing. Use `DATA_DIR=<scratch>` for experiments.
+
+## Known gaps (from the original build)
+
+- Suggesting mode tracks the user's own typing only within one paragraph (`editor/extensions.ts` handles single non-sync transactions only). Hand-made structural edits apply directly. The agent's structural edits are tracked.
+- Auth is one shared token, with no user accounts.
+- Render checks report ok/error and size, never pixels.
+- Word/ODT export and docx/PDF import need `pandoc` and `pdftotext` on the server. PDF export uses the browser's print dialog.
+
+## Working preferences
+
+- Tune agent behaviour in `prompt.ts` first. Change the harness only when the prompt can't fix it.
+- Keep `engine.ts` pure (no Yjs, no I/O). That is why it's testable headless.
+- Match the existing style: small files, terse comments that explain *why*, no new dependencies without a clear reason.
+- If something can only be confirmed with a real model (tool-call reliability, writing quality), say so rather than claiming it works on the mock's evidence.
