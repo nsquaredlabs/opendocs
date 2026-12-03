@@ -1,6 +1,15 @@
 # OpenDocs
 
-A self-hosted document editor with an AI agent built in. The agent is an editing partner, not a side chat. It plans a document, writes it into the page section by section while you watch, edits exactly what you point at, answers comment threads, proposes tracked changes, and draws charts and diagrams. It uses any model you can reach through an OpenAI-compatible endpoint, such as **LiteLLM**, so your spend stays on your own proxy.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**Route your AI spend through a proxy and you keep the models but lose the vendor's own document tools.** OpenDocs puts them back: a self-hosted collaborative editor with an agent that works inside the page, pointed at any OpenAI-compatible endpoint. LiteLLM, Bedrock, Azure OpenAI, vLLM, Ollama, whatever your company standardized on.
+
+The agent is an editing partner, not a side chat. It plans a document, writes it into the page section by section while you watch, edits exactly what you point at, answers comment threads, proposes tracked changes, and draws charts and diagrams.
+
+Two parts are unusual:
+
+- **It edits rather than regenerates.** Every block carries an id and a content hash. The agent addresses blocks by id and sends back the hash it last read, so a stale edit is refused instead of landing on top of what you just typed. Each edit is all or nothing.
+- **It ships with model evals.** `npm run eval -- <model>…` drives the real agent against the models your proxy offers and scores them: structural checks, whether a rewrite kept the source's figures, measured cost per run, and a judge. You find out which models can hold the tool contract before you trust one with a document, which matters because the difference between them is large.
 
 ## What it does
 
@@ -119,3 +128,13 @@ scripts/mock-llm.ts     scripted OpenAI-compatible endpoint for testing without 
 - Sharing and permissions are a single shared token, not per-user accounts.
 - There's no "look at the screenshot" step. Render checks report errors and size, not pixels.
 - Real-time co-authoring works, but there are no named user accounts.
+
+## Contributing
+
+Issues and pull requests are welcome. Read `CLAUDE.md` first: it covers the invariants that fail
+silently if you break them (block ids, hash guards, atomic ops, schema parity between server and
+browser). Run `npm test` and `npm run typecheck` before you open a PR.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

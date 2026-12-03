@@ -4,8 +4,10 @@ Self-hosted collaborative doc editor (Tiptap + Yjs/Hocuspocus) with a server-sid
 
 ## Status
 
-- **The agent has never been tested against a real model.** Everything was verified against `scripts/mock-llm.ts`, a scripted fake. When you judge agent quality, keep "passes with the mock" separate from "works with Claude".
-- Git repo initialized 2026-12-01 (no remote yet). `node_modules` may not be installed. Run `npm install` before anything else.
+- **Verified against a real endpoint on 2026-12-03**: LiteLLM auth, streaming, tool calls, real document edits, the prompt-cache gate, and a switch between providers mid-conversation. `scripts/mock-llm.ts` is still the offline harness and still the fast way to test the plumbing. It proves the wiring, never the writing: when you judge agent *quality*, keep "passes with the mock" separate from "works with a real model".
+- **Quality between models is measured, not assumed.** `scripts/eval/baseline.json` holds the current numbers. The gap is large and it is mostly about whether a rewrite keeps the source's figures: the cheap models sometimes return a metrics summary with no numbers in it at all.
+- **The repo is public** (`github.com/nsquaredlabs/opendocs`, MIT). Never commit `.env`, a key, or anything out of `data/`. Only `.env.example` belongs in the tree, with placeholders.
+- `node_modules` may not be installed. Run `npm install` before anything else.
 - Node ≥ 22.9. TypeScript runs directly through `tsx` (no compile step for the server). Imports use explicit `.ts` extensions (`allowImportingTsExtensions`), so keep that style.
 
 ## Commands

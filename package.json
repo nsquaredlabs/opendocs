@@ -1,7 +1,7 @@
 {
   "name": "opendocs",
   "version": "1.0.0",
-  "description": "",
+  "description": "Self-hosted collaborative document editor with an in-page AI agent, for any OpenAI-compatible endpoint.",
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:server": "tsx watch --env-file-if-exists=.env server/index.ts",
@@ -14,8 +14,8 @@
     "mock": "tsx scripts/mock-llm.ts"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "NSquared Labs",
+  "license": "MIT",
   "dependencies": {
     "@hocuspocus/provider": "^4.9.0",
     "@hocuspocus/server": "^4.9.0",
@@ -63,6 +63,8 @@
   },
   "type": "module",
   "private": true,
+  "repository": { "type": "git", "url": "git+https://github.com/nsquaredlabs/opendocs.git" },
+  "homepage": "https://github.com/nsquaredlabs/opendocs",
   "engines": {
     "node": ">=22.9"
   }
