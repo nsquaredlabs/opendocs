@@ -10,6 +10,7 @@
     "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
     "typecheck": "tsc -p .",
     "test": "tsx scripts/test-ops.ts",
+    "eval": "tsx --env-file-if-exists=.env scripts/eval-models.ts",
     "mock": "tsx scripts/mock-llm.ts"
   },
   "keywords": [],

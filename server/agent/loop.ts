@@ -86,10 +86,18 @@ export function checkModel(requested: unknown): { model?: string; error?: string
 // ---------------------------------------------------------------------------
 // Conversation persistence (raw model messages, server-side only)
 
-function loadConvo(docId: string): { messages: Msg[]; attachments: { name: string; text: string }[] } {
+/** What a run cost and how it went. Read by scripts/eval-models.ts; never sent to the browser. */
+export interface RunRecord {
+  runId: string; model: string; at: number; steps: number
+  prompt_tokens: number; completion_tokens: number; cached_tokens: number; cost: number
+  error?: string
+}
+interface Convo { messages: Msg[]; attachments: { name: string; text: string }[]; runs?: RunRecord[] }
+
+function loadConvo(docId: string): Convo {
   try { return JSON.parse(fs.readFileSync(path.join(CHATS, `${docId}.json`), 'utf8')) } catch { return { messages: [], attachments: [] } }
 }
-function saveConvo(docId: string, c: { messages: Msg[]; attachments: { name: string; text: string }[] }) {
+function saveConvo(docId: string, c: Convo) {
   fs.writeFileSync(path.join(CHATS, `${docId}.json`), JSON.stringify(c))
 }
 export function clearConvo(docId: string) {
@@ -269,16 +277,21 @@ async function run(docId: string, input: RunInput) {
   const tools = toolDefs()
   let repliedInThread = false
   let finalText = ''
+  const usage = { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost: 0 }
+  let steps = 0
+  let runError: string | undefined
 
   try {
     for (let step = 0; step < Number(process.env.AGENT_MAX_STEPS ?? 60); step++) {
       if (abort.signal.aborted) throw new Error('stopped')
+      steps++
       const stream = await client().chat.completions.create({
         model: useModel,
         messages: [system, ...compact(convo.messages, runId)],
         tools,
         tool_choice: 'auto',
         stream: true,
+        stream_options: { include_usage: true },   // LiteLLM reports tokens and a cost figure
         max_tokens: Number(process.env.LLM_MAX_TOKENS ?? 8192),
         ...(process.env.LLM_TEMPERATURE ? { temperature: Number(process.env.LLM_TEMPERATURE) } : {}),
       } as any, { signal: abort.signal })
@@ -290,6 +303,12 @@ async function run(docId: string, input: RunInput) {
       const ytext = entry.get('text') as Y.Text
       const flush = () => { if (pending) { const p = pending; pending = ''; doc.transact(() => ytext.insert(ytext.length, p), origin) } }
       for await (const chunk of stream as any) {
+        if (chunk.usage) {
+          usage.prompt_tokens += chunk.usage.prompt_tokens ?? 0
+          usage.completion_tokens += chunk.usage.completion_tokens ?? 0
+          usage.cached_tokens += chunk.usage.prompt_tokens_details?.cached_tokens ?? 0
+          usage.cost += chunk.usage.cost ?? 0
+        }
         const d = chunk.choices?.[0]?.delta
         if (!d) continue
         if (d.content) {
@@ -342,6 +361,7 @@ async function run(docId: string, input: RunInput) {
     setAgent({ status: 'idle', activity: '', error: null })
   } catch (e: any) {
     const msg = abort.signal.aborted ? 'Stopped.' : `Model error: ${e?.message ?? e}`
+    runError = msg
     const yt = entry.get('text') as Y.Text
     doc.transact(() => yt.insert(yt.length, (yt.length ? '\n\n' : '') + msg), origin)
     convo.messages.push({ role: 'assistant', content: msg, _run: runId } as Msg)
@@ -349,6 +369,9 @@ async function run(docId: string, input: RunInput) {
     fixDangling(convo.messages)
     setAgent({ status: 'idle', activity: '', error: abort.signal.aborted ? null : msg })
   } finally {
+    const rec: RunRecord = { runId, model: useModel, at: Date.now(), steps, ...usage }
+    if (runError) rec.error = runError
+    convo.runs = [...(convo.runs ?? []), rec].slice(-200)
     // mark thread as answered
     if (input.threadId) {
       const t = threads(doc).get(input.threadId)
