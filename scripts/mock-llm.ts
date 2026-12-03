@@ -5,6 +5,9 @@ import http from 'node:http'
 
 const PORT = Number(process.env.MOCK_PORT ?? 4999)
 
+// Enough prefixes to exercise the picker's grouping, including a slash alias.
+const MODELS = ['claude-mock-opus', 'gpt-mock-5', 'gemini-mock-3', 'flex/mock-team']
+
 function sse(res: http.ServerResponse, msg: { content?: string; tool?: { name: string; args: unknown } }) {
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   const send = (delta: any, finish: string | null = null) =>
@@ -21,6 +24,10 @@ function sse(res: http.ServerResponse, msg: { content?: string; tool?: { name: s
 }
 
 http.createServer((req, res) => {
+  if (/\/models\/?$/.test(req.url ?? '')) {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return void res.end(JSON.stringify({ object: 'list', data: MODELS.map(id => ({ id, object: 'model', owned_by: 'mock', mode: 'chat' })) }))
+  }
   let body = ''
   req.on('data', c => (body += c))
   req.on('end', () => {
@@ -70,6 +77,6 @@ http.createServer((req, res) => {
       void t
       return sse(res, { content: 'Suggested one wording change.' })
     }
-    return sse(res, { content: `I can see the doc. ${step}` })
+    return sse(res, { content: `I can see the doc (model ${j.model}, cached system ${Array.isArray(j.messages?.[0]?.content)}). ${step}` })
   })
 }).listen(PORT, () => console.log(`mock LLM on :${PORT}`))

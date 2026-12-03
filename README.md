@@ -36,7 +36,7 @@ npm run dev                   # UI on http://localhost:5173, API on :8787
 
 Both read `.env` from the project folder.
 
-Want to try it without a model? `npm run mock` starts a scripted fake model on port 4999. Set `LLM_BASE_URL=http://127.0.0.1:4999/v1` and ask it to "write a launch plan".
+Want to try it without a model? `npm run mock` starts a scripted fake model on port 4999. Set `LLM_BASE_URL=http://127.0.0.1:4999/v1` and ask it to "write a launch plan". It serves a short `/v1/models` list too, so the model picker works against it.
 
 ## Pointing it at LiteLLM
 
@@ -45,7 +45,8 @@ OpenDocs calls `POST {LLM_BASE_URL}/chat/completions` with streaming and OpenAI-
 ```bash
 LLM_BASE_URL=https://litellm.yourcompany.internal/v1
 LLM_API_KEY=sk-your-virtual-key
-LLM_MODEL=claude-sonnet          # the model_name from your LiteLLM config
+LLM_MODEL=claude-sonnet          # the model_name from your LiteLLM config; the default
+LLM_MODELS=claude-sonnet,gpt-6   # optional: what the picker offers. Unset = everything /models reports
 LLM_PROMPT_CACHE=anthropic       # optional: cache the system prompt on Anthropic models
 ```
 
@@ -60,6 +61,8 @@ model_list:
 ```
 
 **Model choice matters.** The harness relies on a model that follows a long tool-use manual and makes many precise tool calls in a row. Strong tool-calling models (Claude Sonnet/Opus class, GPT-4.1/5 class) work best. Small local models usually fumble the guarded edit ops.
+
+The picker in the chat composer switches model between messages. The choice is **per browser**, kept in `localStorage`, so it does not affect anyone else. The endpoint reports no tool-calling capability, so every id it lists is offered and any of them is a guess at working: set `LLM_MODELS` to the ones you trust. On a shared deployment set it for cost reasons too, since one virtual key pays for whatever anyone picks.
 
 All settings are in `.env.example`.
 

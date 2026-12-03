@@ -1,5 +1,7 @@
 // Thin HTTP client for the OpenDocs server.
 export const token = () => localStorage.getItem('opendocs-token') ?? ''
+// The chosen model is read here, not passed down, so chat and comment asks cannot disagree.
+export const pickedModel = () => localStorage.getItem('opendocs-model') ?? ''
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const r = await fetch(url, {
@@ -17,19 +19,22 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
 
 export interface DocEntry { id: string; title: string; createdAt: number; updatedAt: number }
 export interface Config { name: string; model: string; webSearch: boolean; baseUrl: string }
+export interface Models { models: string[]; default: string; error?: string }
 
 export const api = {
   config: () => req<Config>('GET', '/api/config'),
+  models: () => req<Models>('GET', '/api/models'),
   list: () => req<DocEntry[]>('GET', '/api/docs'),
   create: (title: string, markdown = '') => req<{ id: string; tab: string }>('POST', '/api/docs', { title, markdown }),
   import: (name: string, data: string) => req<{ id: string }>('POST', '/api/docs/import', { name, data }),
   remove: (id: string) => req('DELETE', `/api/docs/${id}`),
   chat: (id: string, body: { message: string; tab: string; suggesting: boolean; selection?: { text: string; blocks: string[] } | null; attachments?: { name: string; data: string }[] }) =>
-    req<{ queued: boolean }>('POST', `/api/docs/${id}/chat`, body),
+    req<{ queued: boolean }>('POST', `/api/docs/${id}/chat`, { ...body, ...(pickedModel() ? { model: pickedModel() } : {}) }),
   stop: (id: string) => req('POST', `/api/docs/${id}/chat/stop`),
   clear: (id: string) => req('POST', `/api/docs/${id}/chat/clear`),
   undo: (id: string) => req<{ ok: boolean }>('POST', `/api/docs/${id}/agent/undo`),
-  askComment: (id: string, tid: string, suggesting: boolean) => req('POST', `/api/docs/${id}/comments/${tid}/ask`, { suggesting }),
+  askComment: (id: string, tid: string, suggesting: boolean) =>
+    req('POST', `/api/docs/${id}/comments/${tid}/ask`, { suggesting, ...(pickedModel() ? { model: pickedModel() } : {}) }),
   resolveSuggestion: (id: string, tab: string, sid: string, accept: boolean) => req('POST', `/api/docs/${id}/suggestions`, { tab, sid, accept }),
   history: (id: string) => req<{ at: number; label: string }[]>('GET', `/api/docs/${id}/history`),
   saveVersion: (id: string, label: string) => req('POST', `/api/docs/${id}/history`, { label }),
