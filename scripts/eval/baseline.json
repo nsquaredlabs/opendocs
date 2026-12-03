@@ -1,0 +1,67 @@
+{
+ "at": 1796269498967,
+ "judge": "claude-opus-5-5",
+ "repeats": 3,
+ "rows": [
+  {
+   "model": "claude-haiku-5-5",
+   "runs": 6,
+   "pass": "27/27",
+   "pass_rate": 1,
+   "secs": 5.7,
+   "steps": 2,
+   "cost": 0.00086,
+   "tokens": 16559,
+   "refusals": 0,
+   "facts_kept": 0.24,
+   "filler": 1.3,
+   "judge": 3.5,
+   "facts_range": "0-0.57"
+  },
+  {
+   "model": "glm-5.3-flash",
+   "runs": 6,
+   "pass": "27/27",
+   "pass_rate": 1,
+   "secs": 5.2,
+   "steps": 1.8,
+   "cost": 0.00161,
+   "tokens": 12255,
+   "refusals": 0.2,
+   "facts_kept": 0.29,
+   "filler": 0.3,
+   "judge": 3.8,
+   "facts_range": "0-0.57"
+  },
+  {
+   "model": "claude-sonnet-5-5",
+   "runs": 6,
+   "pass": "27/27",
+   "pass_rate": 1,
+   "secs": 5.7,
+   "steps": 1.5,
+   "cost": 0.01215,
+   "tokens": 16115,
+   "refusals": 0,
+   "facts_kept": 0.57,
+   "filler": 0,
+   "judge": 4.5,
+   "facts_range": "0.43-0.71"
+  },
+  {
+   "model": "claude-opus-5-5",
+   "runs": 6,
+   "pass": "27/27",
+   "pass_rate": 1,
+   "secs": 9.3,
+   "steps": 1.5,
+   "cost": 0.02784,
+   "tokens": 16307,
+   "refusals": 0,
+   "facts_kept": 0.86,
+   "filler": 0,
+   "judge": 4.5,
+   "facts_range": "0.57-1"
+  }
+ ]
+}

@@ -12,6 +12,7 @@ Self-hosted collaborative doc editor (Tiptap + Yjs/Hocuspocus) with a server-sid
 
 ```bash
 npm test            # engine tests (scripts/test-ops.ts): the main safety net for edit ops
+npm run eval -- <model>…   # model evals (scripts/eval-models.ts): real endpoint, real spend, never in npm test
 npm run typecheck   # tsc -p . over shared, server, web/src, scripts
 npm run dev         # server :8787 (tsx watch) + Vite :5173 (proxies /api and /collab ws)
 npm run build && npm start   # prod: server serves dist/ on 127.0.0.1:8787
@@ -57,7 +58,18 @@ How an agent edit flows: `runTool('edit')` → `getTabDoc` (Y.XmlFragment → PM
 
 Everything comes from `.env` (see `.env.example`): `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (the *default* model), `LLM_MODELS` (the picker's allowlist; unset offers whatever the endpoint's `/models` reports), `LLM_PROMPT_CACHE=anthropic` (adds `cache_control` to the system prompt, but only for model ids that look Anthropic; `always` forces it), `AGENT_MAX_STEPS` (60), `HOST`/`PORT`/`OPENDOCS_TOKEN` (a token is required when not on localhost), `DATA_DIR`, fetch and search toggles, `PANDOC`. `data/` holds user documents: never delete or rewrite it while testing. Use `DATA_DIR=<scratch>` for experiments.
 
-**Model choice.** The browser picks a model per message (`localStorage: opendocs-model`, sent on both `chat` and comment `ask`) and `run()` resolves `input.model ?? model()` once. When `LLM_MODELS` is set the server enforces it at the route with `checkModel` and 400s on a miss: never trust the client's id. When it is unset the endpoint is the authority and unknown ids surface as a `Model error:` in the chat log. `GET /api/models` is the picker's list, caches successes for 5 minutes, and returns 200 with the default alone when the endpoint is unreachable so a dead proxy cannot blank the UI.
+**Model evals.** `npm run eval -- <model>…` drives the real agent over HTTP on throwaway docs in
+`data/eval`, then scores three ways: structural assertions, objective text proxies (chiefly
+`facts_kept`, the share of the source's figures a rewrite preserved), and a pinned LLM judge
+(`EVAL_JUDGE`, default `claude-opus-5-5`, which is also a candidate: note the self-scoring bias).
+Prose from every run lands in `scripts/eval/run-*.md` to read yourself; the scores say where to
+look, not what to think. Per-run token counts and LiteLLM's own `cost` figure come from the
+`RunRecord` the loop appends to `data/chats/<doc>.json`. `scripts/eval/baseline.json` is committed
+and new runs are diffed against it. **Run-to-run variance on these cases is wider than most real
+regressions**, so `--save-baseline` refuses fewer than 3 repeats (`EVAL_REPEATS`); a single run
+tells you nothing, which is what `facts_range` is there to show.
+
+**Model choice. The browser picks a model per message (`localStorage: opendocs-model`, sent on both `chat` and comment `ask`) and `run()` resolves `input.model ?? model()` once. When `LLM_MODELS` is set the server enforces it at the route with `checkModel` and 400s on a miss: never trust the client's id. When it is unset the endpoint is the authority and unknown ids surface as a `Model error:` in the chat log. `GET /api/models` is the picker's list, caches successes for 5 minutes, and returns 200 with the default alone when the endpoint is unreachable so a dead proxy cannot blank the UI.
 
 ## Known gaps (from the original build)
 

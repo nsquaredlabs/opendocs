@@ -64,6 +64,17 @@ model_list:
 
 The picker in the chat composer switches model between messages. The choice is **per browser**, kept in `localStorage`, so it does not affect anyone else. The endpoint reports no tool-calling capability, so every id it lists is offered and any of them is a guess at working: set `LLM_MODELS` to the ones you trust. On a shared deployment set it for cost reasons too, since one virtual key pays for whatever anyone picks.
 
+### Comparing models
+
+`npm run eval -- claude-opus-5-5 glm-5.3-flash` runs the real agent against each model on
+throwaway documents and scores the results: structural checks, whether a rewrite kept the
+source's figures, measured cost per run, and a judge score. It writes a table, a JSON record
+and a markdown report with the prose so you can read the output yourself.
+
+It is deliberately **not** part of `npm test`: it needs the network, spends real money and
+gives a different answer every run. Use `EVAL_REPEATS=3` or more before trusting a number,
+because run-to-run spread on these cases is wide.
+
 All settings are in `.env.example`.
 
 ## How the agent harness works
