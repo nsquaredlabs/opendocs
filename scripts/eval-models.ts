@@ -180,28 +180,20 @@ async function runCase(model: string, c: Case): Promise<RunOut> {
   const { id, tab } = await req('POST', '/api/docs', { title: `eval ${model} ${c.name}`, markdown: c.markdown })
   await req('POST', `/api/docs/${id}/chat`, { message: c.task, tab, model })
 
-  // the loop writes the convo (and its run record) to disk as it goes
-  const file = path.join(DIR, 'chats', `${id}.json`)
+  // Ask the server, rather than reading its store: the run record lands in the finally block.
+  // Reading another process's SQLite file while it writes works right up until it doesn't.
   const deadline = Date.now() + 300_000
-  let convo: any = { messages: [] }
+  let report: any = { runs: [], trace: { calls: [], withHash: 0, refusals: 0 } }
   while (Date.now() < deadline) {
     try {
-      convo = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (convo.runs?.length) break           // the run record is written in the finally block
-    } catch { /* not there yet */ }
+      report = await req('GET', `/api/docs/${id}/runs`)
+      if (report.runs?.length) break
+    } catch { /* server still starting, or the doc has no runs yet */ }
     await new Promise(r => setTimeout(r, 1000))
   }
 
-  const msgs: any[] = convo.messages ?? []
-  const toolCalls = msgs.filter(m => m.role === 'assistant').flatMap(m => m.tool_calls ?? [])
-  const results = msgs.filter(m => m.role === 'tool').map(m => String(m.content ?? ''))
-  const rec = convo.runs?.at(-1) ?? { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost: 0 }
-  const trace: Trace = {
-    calls: toolCalls.map((t: any) => t.function.name),
-    withHash: toolCalls.filter((t: any) => t.function.arguments.includes('if_hash')).length,
-    refusals: results.filter(r => /guard_mismatch|find_none|find_many|OpError/.test(r)).length,
-    error: rec.error,
-  }
+  const rec = report.runs?.at(-1) ?? { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost: 0 }
+  const trace: Trace = { ...report.trace, error: rec.error }
 
   const md = String(await req('GET', `/api/docs/${id}/export.md`))
   const structure: Record<string, boolean> = {}
@@ -288,11 +280,11 @@ async function main() {
     process.exit(1)
   }
 
-  fs.rmSync(DIR, { recursive: true, force: true })
-  fs.mkdirSync(path.join(DIR, 'chats'), { recursive: true })
+  fs.rmSync(DIR, { recursive: true, force: true })   // one opendocs.db now, not a tree
+  fs.mkdirSync(DIR, { recursive: true })
   fs.mkdirSync(OUT, { recursive: true })
 
-  const server = spawn('npx', ['tsx', '--env-file-if-exists=.env', 'server/index.ts'], {
+  const server = spawn('npx', ['tsx', '--disable-warning=ExperimentalWarning', '--env-file-if-exists=.env', 'server/index.ts'], {
     env: { ...process.env, DATA_DIR: DIR, PORT: String(PORT), LLM_MODELS: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

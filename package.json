@@ -4,13 +4,13 @@
   "description": "Self-hosted collaborative document editor with an in-page AI agent, for any OpenAI-compatible endpoint.",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:server": "tsx watch --env-file-if-exists=.env server/index.ts",
+    "dev:server": "tsx watch --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
     "dev:web": "vite",
     "build": "vite build",
-    "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
+    "start": "NODE_ENV=production tsx --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
     "typecheck": "tsc -p .",
-    "test": "tsx scripts/test-ops.ts",
-    "eval": "tsx --env-file-if-exists=.env scripts/eval-models.ts",
+    "test": "tsx scripts/test-ops.ts && tsx --disable-warning=ExperimentalWarning scripts/test-store.ts",
+    "eval": "tsx --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/eval-models.ts",
     "mock": "tsx scripts/mock-llm.ts"
   },
   "keywords": [],
@@ -66,6 +66,6 @@
   "repository": { "type": "git", "url": "git+https://github.com/nsquaredlabs/opendocs.git" },
   "homepage": "https://github.com/nsquaredlabs/opendocs",
   "engines": {
-    "node": ">=22.9"
+    "node": ">=22.13"
   }
 }
