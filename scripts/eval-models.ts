@@ -19,7 +19,7 @@ const API = `http://127.0.0.1:${PORT}`
 const DIR = path.join('data', 'eval')          // throwaway: wiped at the start of every run
 const OUT = path.join('scripts', 'eval')
 const BASELINE = path.join(OUT, 'baseline.json')
-const JUDGE = process.env.EVAL_JUDGE ?? 'claude-opus-5-5'
+const JUDGE = process.env.EVAL_JUDGE ?? 'claude-fable-5-2'
 const REPEATS = Number(process.env.EVAL_REPEATS ?? 1)
 
 // ---------------------------------------------------------------------------
@@ -114,7 +114,9 @@ function proxies(text: string, source: string) {
 
 // ---------------------------------------------------------------------------
 // Judge. Pinned and named in the report, because a drifting judge makes old runs
-// incomparable. It is also a candidate model, so note the self-scoring bias.
+// incomparable: changing EVAL_JUDGE invalidates the baseline's judge column.
+// claude-fable-5-2 is not in the curated LLM_MODELS list, so it does not score itself,
+// but it is still a Claude model scoring Claude candidates. Family bias remains.
 
 const client = () => new OpenAI({
   baseURL: process.env.LLM_BASE_URL ?? 'http://localhost:4000/v1',

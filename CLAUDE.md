@@ -61,7 +61,8 @@ Everything comes from `.env` (see `.env.example`): `LLM_BASE_URL`, `LLM_API_KEY`
 **Model evals.** `npm run eval -- <model>…` drives the real agent over HTTP on throwaway docs in
 `data/eval`, then scores three ways: structural assertions, objective text proxies (chiefly
 `facts_kept`, the share of the source's figures a rewrite preserved), and a pinned LLM judge
-(`EVAL_JUDGE`, default `claude-opus-5-5`, which is also a candidate: note the self-scoring bias).
+(`EVAL_JUDGE`, default `claude-fable-5-2`, deliberately not a candidate model so it never scores
+itself; family bias toward Claude candidates remains).
 Prose from every run lands in `scripts/eval/run-*.md` to read yourself; the scores say where to
 look, not what to think. Per-run token counts and LiteLLM's own `cost` figure come from the
 `RunRecord` the loop appends to `data/chats/<doc>.json`. `scripts/eval/baseline.json` is committed
