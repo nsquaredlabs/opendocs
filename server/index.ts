@@ -11,7 +11,7 @@ import {
   hocuspocus, listDocs, createDoc, deleteDoc, withDoc, getTabs, getTabDoc, writeTabDoc,
   listHistory, loadSnapshot, restoreSnapshot, snapshot, threads,
 } from './docstore.ts'
-import { startRun, stopRun, isRunning, undoLastRun, clearConvo, model, assistantName } from './agent/loop.ts'
+import { startRun, stopRun, isRunning, undoLastRun, clearConvo, model, assistantName, listModels, checkModel } from './agent/loop.ts'
 import { resolveSuggestion, schema } from './engine.ts'
 import { setRunningCheck } from './docstore.ts'
 import { docToMarkdown } from '../shared/markdown.ts'
@@ -44,6 +44,10 @@ app.get('/api/config', (_req, res) => {
   res.json({ name: assistantName(), model: model(), webSearch: webSearchEnabled(), baseUrl: process.env.LLM_BASE_URL ?? process.env.LITELLM_BASE_URL ?? 'http://localhost:4000/v1' })
 })
 
+// Any token holder can read the endpoint's model inventory. Acceptable under the one
+// shared token this server has; worth remembering if auth ever grows users.
+app.get('/api/models', wrap(async (_req, res) => { res.json(await listModels()) }))
+
 app.get('/api/docs', (_req, res) => { res.json(listDocs()) })
 
 app.post('/api/docs', wrap(async (req, res) => {
@@ -64,9 +68,11 @@ app.delete('/api/docs/:id', wrap(async (req, res) => { deleteDoc(String(req.para
 app.post('/api/docs/:id/chat', wrap(async (req, res) => {
   const id = String(req.params.id)
   const { message, tab, suggesting, selection, attachments } = req.body
+  const m = checkModel(req.body?.model)
+  if (m.error) return void res.status(400).json({ error: m.error })
   const files = await Promise.all((attachments ?? []).map(async (a: { name: string; data: string }) =>
     ({ name: a.name, text: await extractText(a.name, Buffer.from(a.data, 'base64')) })))
-  res.json(startRun(id, { kind: 'chat', message: String(message ?? ''), tab, suggesting: !!suggesting, selection, attachments: files }))
+  res.json(startRun(id, { kind: 'chat', message: String(message ?? ''), tab, suggesting: !!suggesting, selection, attachments: files, model: m.model }))
 }))
 
 app.post('/api/docs/:id/chat/stop', (req, res) => { stopRun(String(req.params.id)); res.json({ ok: true }) })
@@ -87,7 +93,9 @@ app.post('/api/docs/:id/comments/:tid/ask', wrap(async (req, res) => {
   const id = String(req.params.id), tid = String(req.params.tid)
   const t = await withDoc(id, doc => threads(doc).get(tid))
   if (!t) return void res.status(404).json({ error: 'no thread' })
-  res.json(startRun(id, { kind: 'comment', message: t.messages.at(-1)?.body ?? '', tab: t.tab, suggesting: !!req.body?.suggesting, threadId: tid }))
+  const m = checkModel(req.body?.model)
+  if (m.error) return void res.status(400).json({ error: m.error })
+  res.json(startRun(id, { kind: 'comment', message: t.messages.at(-1)?.body ?? '', tab: t.tab, suggesting: !!req.body?.suggesting, threadId: tid, model: m.model }))
 }))
 
 app.post('/api/docs/:id/suggestions', wrap(async (req, res) => {
@@ -178,7 +186,7 @@ server.on('upgrade', (req, socket, head) => {
   })
 })
 server.listen(PORT, HOST, () => {
-  console.log(`OpenDocs on http://${HOST}:${PORT}  ·  model ${model()} via ${process.env.LLM_BASE_URL ?? process.env.LITELLM_BASE_URL ?? 'http://localhost:4000/v1'}`)
+  console.log(`OpenDocs on http://${HOST}:${PORT}  ·  default model ${model()} via ${process.env.LLM_BASE_URL ?? process.env.LITELLM_BASE_URL ?? 'http://localhost:4000/v1'}`)
 })
 
 // ---------------------------------------------------------------------------

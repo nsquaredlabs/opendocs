@@ -55,13 +55,16 @@ How an agent edit flows: `runTool('edit')` → `getTabDoc` (Y.XmlFragment → PM
 
 ## Config
 
-Everything comes from `.env` (see `.env.example`): `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_PROMPT_CACHE=anthropic` (adds `cache_control` to the system prompt), `AGENT_MAX_STEPS` (60), `HOST`/`PORT`/`OPENDOCS_TOKEN` (a token is required when not on localhost), `DATA_DIR`, fetch and search toggles, `PANDOC`. `data/` holds user documents: never delete or rewrite it while testing. Use `DATA_DIR=<scratch>` for experiments.
+Everything comes from `.env` (see `.env.example`): `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (the *default* model), `LLM_MODELS` (the picker's allowlist; unset offers whatever the endpoint's `/models` reports), `LLM_PROMPT_CACHE=anthropic` (adds `cache_control` to the system prompt, but only for model ids that look Anthropic; `always` forces it), `AGENT_MAX_STEPS` (60), `HOST`/`PORT`/`OPENDOCS_TOKEN` (a token is required when not on localhost), `DATA_DIR`, fetch and search toggles, `PANDOC`. `data/` holds user documents: never delete or rewrite it while testing. Use `DATA_DIR=<scratch>` for experiments.
+
+**Model choice.** The browser picks a model per message (`localStorage: opendocs-model`, sent on both `chat` and comment `ask`) and `run()` resolves `input.model ?? model()` once. When `LLM_MODELS` is set the server enforces it at the route with `checkModel` and 400s on a miss: never trust the client's id. When it is unset the endpoint is the authority and unknown ids surface as a `Model error:` in the chat log. `GET /api/models` is the picker's list, caches successes for 5 minutes, and returns 200 with the default alone when the endpoint is unreachable so a dead proxy cannot blank the UI.
 
 ## Known gaps (from the original build)
 
 - Suggesting mode tracks the user's own typing only within one paragraph (`editor/extensions.ts` handles single non-sync transactions only). Hand-made structural edits apply directly. The agent's structural edits are tracked.
 - Auth is one shared token, with no user accounts.
 - Render checks report ok/error and size, never pixels.
+- Switching models mid-conversation replays the stored tool-call history (`data/chats/<doc>.json`) to the new model. It holds no provider-specific fields, but call ids and `content: null` on pure tool-call turns can upset a strict provider. The failure shows as `Model error:` and "New chat" clears it. Assistant chat entries carry a `model` field so the log says who wrote what.
 - Word/ODT export and docx/PDF import need `pandoc` and `pdftotext` on the server. PDF export uses the browser's print dialog.
 
 ## Working preferences

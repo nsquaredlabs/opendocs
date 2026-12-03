@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import * as Y from 'yjs'
 import OpenAI from 'openai'
-import { DATA_DIR, openDoc, getTabs, getTabDoc, snapshot, threads, putThread, newMsgId } from '../docstore.ts'
+import { DATA_DIR, openDoc, withDoc, getTabs, getTabDoc, snapshot, threads, putThread, newMsgId } from '../docstore.ts'
 import { outline, commentAnchors } from '../engine.ts'
 import { Y_KEYS } from '../../shared/schema.ts'
 import { systemPrompt } from './prompt.ts'
@@ -23,6 +23,8 @@ export interface RunInput {
   selection?: { text: string; blocks: string[] } | null
   threadId?: string
   attachments?: { name: string; text: string }[]
+  /** Checked by the route; a queued message keeps the model chosen when it was sent. */
+  model?: string
 }
 
 const client = () => new OpenAI({
@@ -31,6 +33,55 @@ const client = () => new OpenAI({
 })
 export const model = () => process.env.LLM_MODEL ?? 'claude-sonnet'
 export const assistantName = () => process.env.ASSISTANT_NAME ?? 'Claude'
+
+// ---------------------------------------------------------------------------
+// Model choice. The browser picks per message, so the server decides what is allowed:
+// LLM_MODELS set is a hard allowlist enforced without touching the network; unset means
+// the endpoint's own list, and then the endpoint itself is the authority.
+
+const MODEL_ID = /^[\w./:@-]+$/
+
+/** The default is always offered, so the server never falls back to something the UI hides. */
+const withDefault = (ids: string[]) => (ids.includes(model()) ? ids : [model(), ...ids])
+
+/** The configured allowlist, default included, or null when LLM_MODELS is unset. */
+function curated(): string[] | null {
+  const raw = process.env.LLM_MODELS?.trim()
+  return raw ? withDefault(raw.split(/[,\s]+/).filter(Boolean)) : null
+}
+
+let modelCache: { at: number; ids: string[] } | null = null
+
+/** The picker's list. Degrades to the default alone when the endpoint is unreachable. */
+export async function listModels(): Promise<{ models: string[]; default: string; error?: string }> {
+  const fixed = curated()
+  if (fixed) return { models: fixed, default: model() }
+  if (modelCache && Date.now() - modelCache.at < 5 * 60_000) return { models: modelCache.ids, default: model() }
+  try {
+    // the SDK defaults to 2 retries on a 10 minute timeout, which would hang this route
+    const page = await client().models.list({ timeout: 5000, maxRetries: 0 })
+    // mode is the only capability signal the endpoint offers; there is no tool-calling flag
+    const ids = withDefault(page.data.filter((m: any) => !m.mode || m.mode === 'chat').map(m => m.id).sort())
+    modelCache = { at: Date.now(), ids }  // successes only: a blip must not stick for 5 minutes
+    return { models: ids, default: model() }
+  } catch (e: any) {
+    console.error('could not list models:', e?.message ?? e)
+    return { models: [model()], default: model(), error: String(e?.message ?? e) }
+  }
+}
+
+/** Checks a client-supplied id. An empty result means "use the default". */
+export function checkModel(requested: unknown): { model?: string; error?: string } {
+  if (requested === undefined || requested === null || requested === '') return {}
+  // dots and slashes are legal (gpt-6.1-sol, flex/opus-default), so rule out the shapes
+  // no provider id has rather than relying on the charset alone
+  const bad = typeof requested !== 'string' || requested.length > 200 || !MODEL_ID.test(requested)
+    || requested.includes('..') || requested.startsWith('/') || requested.endsWith('/')
+  if (bad) return { error: 'Bad model id.' }
+  const fixed = curated()
+  if (fixed && !fixed.includes(requested)) return { error: `Model "${requested}" is not available here.` }
+  return { model: requested }
+}
 
 // ---------------------------------------------------------------------------
 // Conversation persistence (raw model messages, server-side only)
@@ -106,7 +157,20 @@ export function startRun(docId: string, input: RunInput): { queued: boolean } {
     q.push(input); queue.set(docId, q)
     return { queued: true }
   }
-  void run(docId, input).finally(() => {
+  // run() handles its own errors once the model loop starts, but a failure in its
+  // setup (open, snapshot, context) would otherwise be an unhandled rejection and
+  // take the whole server down with every doc connected to it.
+  void run(docId, input).catch(async e => {
+    console.error(`run setup failed for ${docId}:`, e)
+    active.delete(docId)
+    const msg = `Could not start: ${e?.message ?? e}`
+    try {
+      await withDoc(docId, doc => doc.transact(() => {
+        const a = doc.getMap<any>(Y_KEYS.agent)
+        a.set('status', 'idle'); a.set('activity', ''); a.set('error', msg)
+      }))
+    } catch (e2) { console.error('could not report the failure in the doc:', e2) }
+  }).finally(() => {
     const q = queue.get(docId)
     const next = q?.shift()
     if (next) startRun(docId, next)
@@ -134,6 +198,14 @@ async function run(docId: string, input: RunInput) {
   const abort = new AbortController()
   const runId = 'r' + Date.now().toString(36)
   const { doc, close } = await openDoc(docId)
+  // The browser always sends the viewer's tab; an API caller may not, and a tab can
+  // be deleted between the request and the run. Fall back to the first tab.
+  const tabs = getTabs(doc)
+  if (!tabs.some(t => t.id === input.tab)) {
+    if (!tabs.length) { await close(); throw new Error(`Doc ${docId} has no tabs`) }
+    input = { ...input, tab: tabs[0].id }
+  }
+  const useModel = input.model ?? model()
   const origin = { agent: runId }
   const agentMap = doc.getMap<any>(Y_KEYS.agent)
   const setAgent = (patch: Record<string, unknown>) => doc.transact(() => { for (const [k, v] of Object.entries(patch)) agentMap.set(k, v) }, origin)
@@ -161,7 +233,7 @@ async function run(docId: string, input: RunInput) {
     userText = `💬 ${t?.messages.at(-1)?.body ?? input.message}`
   }
   pushEntry(doc, origin, { id: runId + 'u', role: 'user', kind: input.kind, at: Date.now(), text: new Y.Text(userText), attachments: input.attachments?.map(a => a.name) ?? [] })
-  let entry = pushEntry(doc, origin, { id: runId + 'a', role: 'assistant', kind: input.kind, at: Date.now(), runId })
+  let entry = pushEntry(doc, origin, { id: runId + 'a', role: 'assistant', kind: input.kind, at: Date.now(), runId, model: useModel })
   setAgent({ status: 'working', activity: 'Reading the doc', runId, error: null })
 
   // the turn's user message
@@ -186,7 +258,12 @@ async function run(docId: string, input: RunInput) {
 
   const today = new Date().toISOString().slice(0, 10)
   const sys = systemPrompt({ name: assistantName(), today, webSearch: webSearchEnabled(), fetchUrl: process.env.OPENDOCS_ALLOW_FETCH !== 'false' })
-  const system: any = process.env.LLM_PROMPT_CACHE === 'anthropic'
+  // cache_control is Anthropic-shaped: another provider behind the same proxy rejects it.
+  // Nothing in the stored convo carries it (this message is rebuilt every run), so switching
+  // providers mid-thread never replays a previous provider's cache directives.
+  const cacheSystem = process.env.LLM_PROMPT_CACHE === 'always'
+    || (process.env.LLM_PROMPT_CACHE === 'anthropic' && /claude|anthropic|sonnet|opus|haiku/i.test(useModel))
+  const system: any = cacheSystem
     ? { role: 'system', content: [{ type: 'text', text: sys, cache_control: { type: 'ephemeral' } }] }
     : { role: 'system', content: sys }
   const tools = toolDefs()
@@ -197,7 +274,7 @@ async function run(docId: string, input: RunInput) {
     for (let step = 0; step < Number(process.env.AGENT_MAX_STEPS ?? 60); step++) {
       if (abort.signal.aborted) throw new Error('stopped')
       const stream = await client().chat.completions.create({
-        model: model(),
+        model: useModel,
         messages: [system, ...compact(convo.messages, runId)],
         tools,
         tool_choice: 'auto',
@@ -254,7 +331,7 @@ async function run(docId: string, input: RunInput) {
         doc.transact(() => (entry.get('tools') as Y.Array<any>).push([{ name: c.name, summary: summarize(c.name, args), ok, detail: ok ? undefined : result.slice(0, 300) }]), origin)
       }
       // text after tools goes into a fresh bubble so the log reads in order
-      if (text) entry = pushEntry(doc, origin, { id: runId + 'a' + step, role: 'assistant', kind: input.kind, at: Date.now(), runId })
+      if (text) entry = pushEntry(doc, origin, { id: runId + 'a' + step, role: 'assistant', kind: input.kind, at: Date.now(), runId, model: useModel })
       saveConvo(docId, convo)
     }
     if (input.kind === 'comment' && input.threadId && !repliedInThread) {

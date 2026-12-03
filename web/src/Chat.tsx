@@ -9,6 +9,44 @@ md.renderer.rules.link_open = (tokens, idx, opts, _env, self) => { tokens[idx].a
 
 export interface Selection { text: string; blocks: string[] }
 
+/** Vendor family from the id alone: the endpoint reports owned_by: "openai" for everything. */
+function family(id: string): string {
+  if (id.includes('/')) return id.slice(0, id.indexOf('/'))   // proxy/team aliases: flex/…, decisions/…
+  return /^[a-z]+/i.exec(id)?.[0] ?? 'other'                  // stops at the digit: qwen3.8-max -> qwen
+}
+
+/** Groups in first-appearance order (the server's, so admin curation survives), default first. */
+function groups(ids: string[], def: string): [string, string[]][] {
+  const by = new Map<string, string[]>()
+  for (const id of ids) {
+    const k = family(id)
+    by.set(k, [...(by.get(k) ?? []), id])
+  }
+  const out = [...by.entries()]
+  const i = out.findIndex(([, v]) => v.includes(def))
+  if (i > 0) out.unshift(...out.splice(i, 1))
+  return out
+}
+
+function ModelPick({ picked, models, onPick, def }: { picked: string; models: string[] | null; onPick(id: string): void; def: string }) {
+  const opt = (id: string) => <option key={id} value={id}>{id === def ? `${id} (default)` : id}</option>
+  return (
+    <select
+      value={picked}
+      title={`Model for the next message: ${picked}`}
+      aria-label="Model"
+      disabled={!models}
+      onChange={e => onPick(e.target.value)}
+    >
+      {/* never render an empty select, or a value that is not among the options */}
+      {!models?.length ? opt(picked)
+        : models.length > 12 ? groups(models, def).map(([g, ids]) =>
+            <optgroup key={g} label={g[0].toUpperCase() + g.slice(1)}>{ids.map(opt)}</optgroup>)
+        : models.map(opt)}
+    </select>
+  )
+}
+
 export function Chat(props: {
   id: string; ydoc: Y.Doc; tab: string; suggesting: boolean; config: Config
   selection: Selection | null; clearSelection(): void
@@ -21,11 +59,21 @@ export function Chat(props: {
   const [files, setFiles] = useState<File[]>([])
   const [sending, setSending] = useState(false)
   const [undone, setUndone] = useState<string | null>(null)
+  const [picked, setPicked] = useState(() => localStorage.getItem('opendocs-model') || config.model)
+  const [models, setModels] = useState<string[] | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const working = agent.get('status') === 'working'
   const entries = log.toArray()
   const lastRun = useMemo(() => [...entries].reverse().find(e => e.get('role') === 'assistant')?.get('runId'), [entries.length])
+
+  useEffect(() => {
+    api.models().then(m => {
+      setModels(m.models)
+      // the allowlist can change under a stored pick; the server would 400 on it
+      if (!m.models.includes(picked)) { setPicked(m.default); localStorage.setItem('opendocs-model', m.default) }
+    }).catch(() => setModels([]))   // chat still works; the server uses the stored pick or its default
+  }, [])
 
   // stick to the bottom while streaming
   const stick = useRef(true)
@@ -93,6 +141,8 @@ export function Chat(props: {
           <button className="ghost small" onClick={() => fileInput.current?.click()} title="Attach files (txt, md, csv, pdf, docx…)">Attach</button>
           <input ref={fileInput} type="file" multiple hidden onChange={e => { setFiles([...files, ...(e.target.files ? [...e.target.files] : [])]); e.target.value = '' }} />
           <button className="ghost small" disabled={working} onClick={async () => { if (confirm('Start a new conversation? The document is not affected.')) await api.clear(id) }}>New chat</button>
+          <ModelPick picked={picked} models={models} def={config.model}
+            onPick={id => { setPicked(id); localStorage.setItem('opendocs-model', id) }} />
           <span className="spacer" />
           {props.suggesting && <span className="badge">Suggesting</span>}
           {working
