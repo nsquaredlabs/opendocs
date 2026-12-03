@@ -11,9 +11,10 @@ import {
   hocuspocus, listDocs, createDoc, deleteDoc, withDoc, getTabs, getTabDoc, writeTabDoc,
   listHistory, loadSnapshot, restoreSnapshot, snapshot, threads,
 } from './docstore.ts'
-import { startRun, stopRun, isRunning, undoLastRun, clearConvo, model, assistantName, listModels, checkModel } from './agent/loop.ts'
+import { startRun, stopRun, isRunning, undoLastRun, clearConvo, model, assistantName, listModels, checkModel, runTrace } from './agent/loop.ts'
 import { resolveSuggestion, schema } from './engine.ts'
-import { setRunningCheck } from './docstore.ts'
+import { setRunningCheck, flushSaves } from './docstore.ts'
+import { closeDb, listRuns } from './db.ts'
 import { docToMarkdown } from '../shared/markdown.ts'
 import { webSearchEnabled } from './agent/web.ts'
 
@@ -104,6 +105,16 @@ app.post('/api/docs/:id/suggestions', wrap(async (req, res) => {
   res.json({ ok: true })
 }))
 
+// --- runs ------------------------------------------------------------------
+
+// What each run cost and which tools it called. scripts/eval-models.ts reads this instead of
+// reaching into the store. It hands any token holder the model names, token counts and tool
+// names for a doc, which is consistent with the one-shared-token auth model.
+app.get('/api/docs/:id/runs', wrap(async (req, res) => {
+  const id = String(req.params.id)
+  res.json({ runs: listRuns(id), trace: runTrace(id) })
+}))
+
 // --- history ---------------------------------------------------------------
 
 app.get('/api/docs/:id/history', (req, res) => { res.json(listHistory(String(req.params.id))) })
@@ -188,6 +199,23 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, HOST, () => {
   console.log(`OpenDocs on http://${HOST}:${PORT}  ·  default model ${model()} via ${process.env.LLM_BASE_URL ?? process.env.LITELLM_BASE_URL ?? 'http://localhost:4000/v1'}`)
 })
+
+// Without this a kill loses whatever the 400ms save debounce still owes, which under `tsx watch`
+// means every restart during development. destroy() belongs to Hocuspocus's Server class, not the
+// instance this code drives by hand, so connections are closed directly.
+let closing = false
+function shutdown(signal: string) {
+  if (closing) return
+  closing = true
+  console.log(`\n${signal}: saving and closing…`)
+  server.close()
+  try { hocuspocus.closeConnections() } catch (e) { console.error('closing connections failed:', e) }
+  flushSaves()
+  closeDb()
+  process.exit(0)
+}
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))
 
 // ---------------------------------------------------------------------------
 

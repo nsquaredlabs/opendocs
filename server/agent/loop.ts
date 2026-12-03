@@ -1,17 +1,13 @@
 // The agent loop: OpenAI-compatible tool calling (LiteLLM), streamed live into the doc's chat log.
-import fs from 'node:fs'
-import path from 'node:path'
 import * as Y from 'yjs'
 import OpenAI from 'openai'
-import { DATA_DIR, openDoc, withDoc, getTabs, getTabDoc, snapshot, threads, putThread, newMsgId } from '../docstore.ts'
+import { openDoc, withDoc, getTabs, getTabDoc, snapshot, threads, putThread, newMsgId } from '../docstore.ts'
+import { clearConvoRow, getConvoJson, putConvoJson, putRun, type RunRow } from '../db.ts'
 import { outline, commentAnchors } from '../engine.ts'
 import { Y_KEYS } from '../../shared/schema.ts'
 import { systemPrompt } from './prompt.ts'
 import { toolDefs, runTool, overview, type ToolCtx } from './tools.ts'
 import { webSearchEnabled } from './web.ts'
-
-const CHATS = path.join(DATA_DIR, 'chats')
-fs.mkdirSync(CHATS, { recursive: true })
 
 type Msg = OpenAI.Chat.Completions.ChatCompletionMessageParam & { _ctx?: string; _run?: string }
 
@@ -86,22 +82,61 @@ export function checkModel(requested: unknown): { model?: string; error?: string
 // ---------------------------------------------------------------------------
 // Conversation persistence (raw model messages, server-side only)
 
-/** What a run cost and how it went. Read by scripts/eval-models.ts; never sent to the browser. */
-export interface RunRecord {
-  runId: string; model: string; at: number; steps: number
-  prompt_tokens: number; completion_tokens: number; cached_tokens: number; cost: number
-  error?: string
+/** What a run cost and how it went. Served by GET /api/docs/:id/runs; never sent to the browser. */
+export type RunRecord = RunRow
+interface Convo { messages: Msg[]; attachments: { name: string; text: string }[] }
+
+// Far above the window compact() sends the model (the 16th-most-recent user turn), so capping here
+// never drops anything the model would have seen. Attachments hold whole extracted files and are
+// what actually makes an old conversation large.
+const MAX_MESSAGES = 500
+const MAX_ATTACHMENTS = 20
+
+/**
+ * Trim stored history to a *user* turn. Cutting anywhere else can separate an assistant
+ * `tool_calls` message from its `tool` results, which is the exact shape a strict provider
+ * rejects (see Known gaps in CLAUDE.md). If the tail holds no user turn, keep everything.
+ */
+function capMessages(messages: Msg[]): Msg[] {
+  if (messages.length <= MAX_MESSAGES) return messages
+  const from = messages.length - MAX_MESSAGES
+  const cut = messages.findIndex((m, i) => i >= from && m.role === 'user')
+  return cut === -1 ? messages : messages.slice(cut)
 }
-interface Convo { messages: Msg[]; attachments: { name: string; text: string }[]; runs?: RunRecord[] }
 
 function loadConvo(docId: string): Convo {
-  try { return JSON.parse(fs.readFileSync(path.join(CHATS, `${docId}.json`), 'utf8')) } catch { return { messages: [], attachments: [] } }
+  const json = getConvoJson(docId)
+  if (!json) return { messages: [], attachments: [] }
+  try {
+    const c = JSON.parse(json)
+    return { messages: c.messages ?? [], attachments: c.attachments ?? [] }
+  } catch (e) {
+    // A readable row that will not parse is a bug, not an empty conversation: say so rather than
+    // starting over in silence, which is what the old file store did on every truncated write.
+    console.error(`stored conversation for ${docId} is unreadable:`, e)
+    return { messages: [], attachments: [] }
+  }
 }
 function saveConvo(docId: string, c: Convo) {
-  fs.writeFileSync(path.join(CHATS, `${docId}.json`), JSON.stringify(c))
+  putConvoJson(docId, JSON.stringify({ messages: capMessages(c.messages), attachments: c.attachments.slice(-MAX_ATTACHMENTS) }))
 }
-export function clearConvo(docId: string) {
-  fs.rmSync(path.join(CHATS, `${docId}.json`), { force: true })
+/** Clears the conversation. Run records survive, so "New chat" no longer erases cost history. */
+export function clearConvo(docId: string) { clearConvoRow(docId) }
+
+/**
+ * Tool trace for the stored conversation, for the eval harness. Derived here because this module
+ * owns the Msg shape, and returned instead of the conversation so the route leaks tool names
+ * rather than everything anyone has ever written.
+ */
+export function runTrace(docId: string): { calls: string[]; withHash: number; refusals: number } {
+  const { messages } = loadConvo(docId)
+  const calls = messages.filter(m => m.role === 'assistant').flatMap((m: any) => m.tool_calls ?? [])
+  const results = messages.filter(m => m.role === 'tool').map((m: any) => String(m.content ?? ''))
+  return {
+    calls: calls.map((t: any) => t.function?.name).filter(Boolean),
+    withHash: calls.filter((t: any) => String(t.function?.arguments ?? '').includes('if_hash')).length,
+    refusals: results.filter(r => /guard_mismatch|find_none|find_many|OpError/.test(r)).length,
+  }
 }
 
 /** Older turns are kept short: their tool results and context snapshots shrink to stubs. */
@@ -371,7 +406,7 @@ async function run(docId: string, input: RunInput) {
   } finally {
     const rec: RunRecord = { runId, model: useModel, at: Date.now(), steps, ...usage }
     if (runError) rec.error = runError
-    convo.runs = [...(convo.runs ?? []), rec].slice(-200)
+    putRun(docId, rec)
     // mark thread as answered
     if (input.threadId) {
       const t = threads(doc).get(input.threadId)

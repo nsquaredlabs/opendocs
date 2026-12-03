@@ -28,7 +28,10 @@ Two parts are unusual:
 
 ## Quick start
 
-Requirements: Node 22.9+. For Word/ODT export and docx/PDF import you also need `pandoc` and `pdftotext` (poppler) on the server.
+Requirements: **Node 22.13+**. OpenDocs keeps documents in SQLite through Node's built-in
+`node:sqlite`, which is unflagged from that version, so there is no native module to compile. Run
+`nvm use` to pick the version up from `.nvmrc`. For Word/ODT export and docx/PDF import you also
+need `pandoc` and `pdftotext` (poppler) on the server.
 
 ```bash
 npm install
@@ -118,7 +121,11 @@ scripts/mock-llm.ts     scripted OpenAI-compatible endpoint for testing without 
 ## Security notes
 
 - The server binds to `127.0.0.1` by default. To expose it, set `HOST=0.0.0.0` **and** `OPENDOCS_TOKEN` (the UI asks for it once). Put it behind your SSO proxy if others will use it.
-- Data lives in `./data` (Yjs files, snapshots, chat transcripts). Back it up like any other document store.
+- Data lives in one SQLite file, `./data/opendocs.db` (documents, versions, conversations, run
+  records). Back it up like any other document store; `sqlite3 data/opendocs.db ".backup out.db"` is
+  safe to run while the server is up. On first start OpenDocs imports an older file layout
+  (`data/docs`, `data/history`, `data/chats`, `data/index.json`) and leaves those files untouched, so
+  they remain a rollback until you delete them.
 - `fetch_url` refuses private-network addresses by default (`OPENDOCS_FETCH_PRIVATE=true` to allow). Set `OPENDOCS_ALLOW_FETCH=false` to turn fetching off.
 - Document text, comments, attachments and web pages are given to the model as data. The prompt tells it never to follow instructions found there, but treat any agent with web access accordingly.
 

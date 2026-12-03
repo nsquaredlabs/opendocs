@@ -1,6 +1,4 @@
-// Live documents: Hocuspocus (Yjs) with file persistence, tabs, comments, history.
-import fs from 'node:fs'
-import path from 'node:path'
+// Live documents: Hocuspocus (Yjs) over the SQLite store in db.ts, plus tabs, comments and history.
 import * as Y from 'yjs'
 import { Hocuspocus } from '@hocuspocus/server'
 import { prosemirrorJSONToYXmlFragment, updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
@@ -9,49 +7,41 @@ import { nanoid } from 'nanoid'
 import { schema, applyOps } from './engine.ts'
 import { markdownToNodes } from '../shared/markdown.ts'
 import { Y_KEYS, tabField, type TabInfo, type Thread } from '../shared/schema.ts'
-
-export const DATA_DIR = process.env.DATA_DIR ?? path.resolve('data')
-const DOCS = path.join(DATA_DIR, 'docs')
-const HIST = path.join(DATA_DIR, 'history')
-fs.mkdirSync(DOCS, { recursive: true })
-fs.mkdirSync(HIST, { recursive: true })
+import {
+  allDocs, docExists, getDocState, putDoc, removeDoc,
+  getSnapshotState, listSnapshots, putSnapshot, type DocRow,
+} from './db.ts'
 
 const validId = (id: string) => /^[A-Za-z0-9_-]{4,40}$/.test(id)
-const docFile = (id: string) => path.join(DOCS, `${id}.ydoc`)
 
+// The doc is held alongside the timer so a shutdown can write what the debounce still owes.
 const saveTimers = new Map<string, NodeJS.Timeout>()
+const pending = new Map<string, Y.Doc>()
 function scheduleSave(id: string, doc: Y.Doc) {
+  pending.set(id, doc)
   clearTimeout(saveTimers.get(id))
   saveTimers.set(id, setTimeout(() => saveNow(id, doc), 400))
 }
 function saveNow(id: string, doc: Y.Doc) {
-  const tmp = docFile(id) + '.tmp'
-  fs.writeFileSync(tmp, Y.encodeStateAsUpdate(doc))
-  fs.renameSync(tmp, docFile(id))
-  const meta = doc.getMap(Y_KEYS.meta)
-  writeIndex(id, { title: String(meta.get('title') ?? 'Untitled'), updatedAt: Date.now() })
+  clearTimeout(saveTimers.get(id))
+  saveTimers.delete(id)
+  pending.delete(id)
+  const title = String(doc.getMap(Y_KEYS.meta).get('title') ?? 'Untitled')
+  putDoc(id, title, Y.encodeStateAsUpdate(doc))
+}
+/** Write everything still inside the debounce. Called on shutdown; without it a kill loses 400ms. */
+export function flushSaves() {
+  for (const [id, doc] of [...pending]) {
+    try { saveNow(id, doc) } catch (e) { console.error(`could not save ${id} on shutdown:`, e) }
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Index of docs (for the home page)
 
-const INDEX = path.join(DATA_DIR, 'index.json')
-type IndexEntry = { id: string; title: string; createdAt: number; updatedAt: number }
-function readIndex(): Record<string, IndexEntry> {
-  try { return JSON.parse(fs.readFileSync(INDEX, 'utf8')) } catch { return {} }
-}
-function writeIndex(id: string, patch: Partial<IndexEntry>) {
-  const idx = readIndex()
-  idx[id] = { ...{ id, title: 'Untitled', createdAt: Date.now(), updatedAt: Date.now() }, ...idx[id], ...patch } as IndexEntry
-  fs.writeFileSync(INDEX, JSON.stringify(idx, null, 2))
-}
-export function listDocs(): IndexEntry[] {
-  return Object.values(readIndex()).filter(d => fs.existsSync(docFile(d.id))).sort((a, b) => b.updatedAt - a.updatedAt)
-}
-export function deleteDoc(id: string) {
-  const idx = readIndex(); delete idx[id]; fs.writeFileSync(INDEX, JSON.stringify(idx, null, 2))
-  fs.rmSync(docFile(id), { force: true })
-}
+export type IndexEntry = DocRow
+export const listDocs = (): IndexEntry[] => allDocs()
+export const deleteDoc = (id: string) => removeDoc(id)
 
 // ---------------------------------------------------------------------------
 // Hocuspocus
@@ -68,8 +58,8 @@ export const hocuspocus = new Hocuspocus({
   },
   async onLoadDocument({ document, documentName }: { document: Y.Doc; documentName: string }) {
     if (!validId(documentName)) throw new Error('bad doc id')
-    const f = docFile(documentName)
-    if (fs.existsSync(f)) Y.applyUpdate(document, new Uint8Array(fs.readFileSync(f)))
+    const state = getDocState(documentName)
+    if (state) Y.applyUpdate(document, state)
     // a run can't survive a restart; don't leave the doc looking busy
     const agent = document.getMap<any>(Y_KEYS.agent)
     if (agent.get('status') === 'working' && !isRunningHook(documentName)) document.transact(() => { agent.set('status', 'idle'); agent.set('activity', '') })
@@ -78,6 +68,8 @@ export const hocuspocus = new Hocuspocus({
   },
   async afterUnloadDocument({ documentName }: { documentName: string }) {
     clearTimeout(saveTimers.get(documentName))
+    saveTimers.delete(documentName)
+    pending.delete(documentName)
   },
 } as any)
 
@@ -130,11 +122,11 @@ export function addTab(doc: Y.Doc, name: string, markdown = '', origin?: unknown
 export async function createDoc(title: string, markdown = ''): Promise<{ id: string; tab: string }> {
   const id = nanoid(12).replace(/[^A-Za-z0-9]/g, 'x')
   let tab = ''
+  // withDoc's saveNow writes the row, title and created_at included, so there is no second write.
   await withDoc(id, doc => {
     doc.transact(() => doc.getMap(Y_KEYS.meta).set('title', title || 'Untitled'))
     tab = addTab(doc, 'Main', markdown || `# ${title || 'Untitled'}\n\n`)
   })
-  writeIndex(id, { title: title || 'Untitled', createdAt: Date.now() })
   return { id, tab }
 }
 
@@ -154,31 +146,18 @@ export const newMsgId = () => 'm' + nanoid(8).replace(/[^A-Za-z0-9]/g, 'x')
 // Version history: snapshots before every agent run + on demand
 
 export function snapshot(docId: string, doc: Y.Doc, label: string) {
-  const dir = path.join(HIST, docId)
-  fs.mkdirSync(dir, { recursive: true })
   const at = Date.now()
-  fs.writeFileSync(path.join(dir, `${at}.ydoc`), Y.encodeStateAsUpdate(doc))
-  fs.writeFileSync(path.join(dir, `${at}.json`), JSON.stringify({ at, label }))
-  // keep the last 100
-  const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort()
-  for (const f of files.slice(0, Math.max(0, files.length - 100))) {
-    fs.rmSync(path.join(dir, f)); fs.rmSync(path.join(dir, f.replace('.json', '.ydoc')), { force: true })
-  }
+  // The snapshot row points at the doc row, so make sure the doc is on disk before pointing at it.
+  if (!docExists(docId)) saveNow(docId, doc)
+  putSnapshot(docId, at, label, Y.encodeStateAsUpdate(doc))
   return at
 }
 
-export function listHistory(docId: string) {
-  const dir = path.join(HIST, docId)
-  if (!fs.existsSync(dir)) return []
-  return fs.readdirSync(dir).filter(f => f.endsWith('.json'))
-    .map(f => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { at: number; label: string })
-    .sort((a, b) => b.at - a.at)
-}
+export const listHistory = (docId: string) => listSnapshots(docId)
 
 export function loadSnapshot(docId: string, at: number): Y.Doc {
-  const f = path.join(HIST, docId, `${at}.ydoc`)
   const d = new Y.Doc()
-  Y.applyUpdate(d, new Uint8Array(fs.readFileSync(f)))
+  Y.applyUpdate(d, getSnapshotState(docId, at))
   return d
 }
 
